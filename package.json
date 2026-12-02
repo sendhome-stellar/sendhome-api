@@ -1,6 +1,7 @@
 {
   "name": "sendhome-api",
   "version": "0.1.0",
+  "packageManager": "pnpm@12.23.0",
   "description": "SendHome backend API, Soroban event indexer, and Stellar anchor integration",
   "license": "Apache-2.0",
   "private": true,
