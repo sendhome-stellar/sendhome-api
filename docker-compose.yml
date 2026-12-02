@@ -1,0 +1,35 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: sendhome-postgres
+    environment:
+      POSTGRES_USER: sendhome
+      POSTGRES_PASSWORD: sendhome_dev
+      POSTGRES_DB: sendhome
+    ports:
+      - "5432:5432"
+    volumes:
+      - sendhome_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sendhome"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    container_name: sendhome-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://sendhome:sendhome_dev@postgres:5432/sendhome
+      PORT: 3001
+    ports:
+      - "3001:3001"
+    command: sh -c "pnpm prisma:migrate && node dist/main.js"
+
+volumes:
+  sendhome_pgdata:

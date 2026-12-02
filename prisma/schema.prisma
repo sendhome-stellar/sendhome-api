@@ -1,0 +1,172 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  SENDER
+  BENEFICIARY
+  BOTH
+}
+
+enum EarmarkStatus {
+  ACTIVE
+  RELEASED
+  RECLAIMED
+}
+
+enum AnchorTxKind {
+  DEPOSIT
+  WITHDRAWAL
+}
+
+enum NotificationChannel {
+  LOG
+  EMAIL
+  SMS
+}
+
+enum NotificationEventType {
+  ALLOWANCE_CLAIMABLE
+  EARMARK_RELEASED
+}
+
+model User {
+  id             String   @id @default(cuid())
+  stellarAddress String   @unique
+  role           UserRole @default(BOTH)
+  displayName    String?
+  email          String?
+  phone          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model AuthChallenge {
+  id             String    @id @default(cuid())
+  stellarAddress String
+  challengeXdr   String
+  expiresAt      DateTime
+  usedAt         DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([stellarAddress])
+}
+
+model Vault {
+  id                  String        @id @default(cuid())
+  onChainId           BigInt        @unique
+  contractId          String
+  senderAddress       String
+  tokenAddress        String
+  tokenCode           String        @default("USDC")
+  periodSecs          Int
+  carryOverCapPeriods Int           @default(0)
+  balanceStroops      BigInt        @default(0)
+  earmarkedStroops    BigInt        @default(0)
+  paused              Boolean       @default(false)
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+  beneficiaries       Beneficiary[]
+  earmarks            Earmark[]
+
+  @@index([senderAddress])
+}
+
+model Beneficiary {
+  id                  String   @id @default(cuid())
+  vaultId             String
+  vault               Vault    @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  address             String
+  label               String?
+  allowanceStroops    BigInt
+  accruedStroops      BigInt   @default(0)
+  totalClaimedStroops BigInt   @default(0)
+  lastSettledAt       DateTime @default(now())
+  active              Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@unique([vaultId, address])
+  @@index([address])
+}
+
+model Earmark {
+  id              String        @id @default(cuid())
+  vaultId         String
+  vault           Vault         @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  onChainEarmarkId BigInt
+  payeeAddress    String
+  amountStroops   BigInt
+  label           String
+  expiresAt       DateTime
+  status          EarmarkStatus @default(ACTIVE)
+  releasedBy      String?
+  txHash          String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@unique([vaultId, onChainEarmarkId])
+  @@index([payeeAddress])
+}
+
+model AnchorTransaction {
+  id             String       @id @default(cuid())
+  userAddress    String
+  anchorDomain   String
+  externalId     String
+  kind           AnchorTxKind
+  assetCode      String
+  amountIn       String?
+  amountOut      String?
+  feeAmount      String?
+  status         String
+  interactiveUrl String?
+  stellarTxId    String?
+  rawPayload     Json
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([anchorDomain, externalId])
+  @@index([userAddress])
+  @@index([status])
+}
+
+model VaultEvent {
+  id             String   @id @default(cuid())
+  eventId        String   @unique
+  contractId     String
+  vaultOnChainId BigInt?
+  ledger         Int
+  txHash         String
+  eventType      String
+  payload        Json
+  ledgerClosedAt DateTime
+  createdAt      DateTime @default(now())
+
+  @@index([contractId, ledger])
+  @@index([vaultOnChainId])
+}
+
+model IndexerCursor {
+  contractId String   @id
+  lastLedger Int
+  cursor     String?
+  updatedAt  DateTime @updatedAt
+}
+
+model Notification {
+  id               String                @id @default(cuid())
+  recipientAddress String
+  channel          NotificationChannel   @default(LOG)
+  eventType        NotificationEventType
+  title            String
+  body             String
+  readAt           DateTime?
+  createdAt        DateTime              @default(now())
+
+  @@index([recipientAddress])
+}
