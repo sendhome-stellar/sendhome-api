@@ -122,10 +122,10 @@ export class AuthService {
     const clientKp = Keypair.fromPublicKey(stellarAddress);
 
     const hasServerSig = tx.signatures.some((sig) =>
-      serverKp.verify(txHash, sig.signature()),
+      serverKp.verify(txHash, sig.signature),
     );
     const hasClientSig = tx.signatures.some((sig) =>
-      clientKp.verify(txHash, sig.signature()),
+      clientKp.verify(txHash, sig.signature),
     );
 
     if (!hasServerSig || !hasClientSig) {

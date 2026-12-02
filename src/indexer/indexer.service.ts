@@ -72,7 +72,7 @@ export class IndexerService implements OnModuleInit, OnModuleDestroy {
           where: { contractId: this.contractId },
         });
       } catch {
-        return { processed: 0, lastLedger };
+        return { processed: 0, lastLedger: latestLedger };
       }
 
       const startLedger = cursorRecord
