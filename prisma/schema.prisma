@@ -170,3 +170,10 @@ model Notification {
 
   @@index([recipientAddress])
 }
+
+model AnchorSession {
+  userAddress  String   @id
+  anchorDomain String
+  anchorJwt    String
+  updatedAt    DateTime @updatedAt
+}

@@ -23,7 +23,8 @@ services:
       postgres:
         condition: service_healthy
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql://sendhome:sendhome_dev@postgres:5432/sendhome
       PORT: 3001
