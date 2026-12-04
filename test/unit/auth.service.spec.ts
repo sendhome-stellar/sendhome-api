@@ -6,7 +6,11 @@ import type { PrismaService } from '../../src/prisma/prisma.service';
 
 describe('AuthService (SEP-10 style challenge/verify)', () => {
   const mockPrisma = {
-    authChallenge: { create: vi.fn().mockResolvedValue({}) },
+    authChallenge: {
+      create: vi.fn().mockResolvedValue({}),
+      findMany: vi.fn().mockResolvedValue([]),
+      update: vi.fn().mockResolvedValue({}),
+    },
     user: { upsert: vi.fn().mockResolvedValue({}) },
   } as unknown as PrismaService;
 
@@ -42,6 +46,23 @@ describe('AuthService (SEP-10 style challenge/verify)', () => {
     );
 
     await expect(authService.verifyChallenge(transaction)).rejects.toThrow();
+  });
+
+  it('rejects replaying the same signed challenge transaction twice', async () => {
+    const authService = new AuthService(mockPrisma, jwtService);
+    const clientKp = Keypair.random();
+
+    const { transaction, network_passphrase } =
+      await authService.createChallenge(clientKp.publicKey());
+
+    const tx = new Transaction(transaction, network_passphrase);
+    tx.sign(clientKp);
+    const signedXdr = tx.toXDR();
+
+    await authService.verifyChallenge(signedXdr);
+    await expect(authService.verifyChallenge(signedXdr)).rejects.toThrow(
+      /already used/i,
+    );
   });
 
   it('rejects invalid Stellar public keys', async () => {

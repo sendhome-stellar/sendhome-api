@@ -70,7 +70,7 @@ export class AnchorService implements OnModuleInit, OnModuleDestroy {
   async submitSep10Challenge(signedXdr: string, account?: string) {
     const res = await this.anchor.submitSep10Challenge(signedXdr);
     if (account && res.token) {
-      this.activeAnchorTokens.set(account, res.token);
+      await this.saveAnchorSession(account, res.token);
     }
     return res;
   }
@@ -80,14 +80,14 @@ export class AnchorService implements OnModuleInit, OnModuleDestroy {
   }
 
   async startInteractiveDeposit(req: Sep24InteractiveRequest) {
-    this.activeAnchorTokens.set(req.account, req.anchorJwt);
+    await this.saveAnchorSession(req.account, req.anchorJwt);
     const res = await this.anchor.startInteractiveDeposit(req);
     await this.persistInteractiveStart('DEPOSIT', req, res);
     return res;
   }
 
   async startInteractiveWithdrawal(req: Sep24InteractiveRequest) {
-    this.activeAnchorTokens.set(req.account, req.anchorJwt);
+    await this.saveAnchorSession(req.account, req.anchorJwt);
     const res = await this.anchor.startInteractiveWithdrawal(req);
     await this.persistInteractiveStart('WITHDRAWAL', req, res);
     return res;
@@ -122,7 +122,9 @@ export class AnchorService implements OnModuleInit, OnModuleDestroy {
 
     const token =
       anchorJwt ??
-      (txRecord ? this.activeAnchorTokens.get(txRecord.userAddress) : undefined);
+      (txRecord
+        ? await this.getAnchorSessionToken(txRecord.userAddress)
+        : undefined);
 
     if (token) {
       try {
@@ -143,8 +145,6 @@ export class AnchorService implements OnModuleInit, OnModuleDestroy {
   }
 
   async pollPendingTransactions(): Promise<void> {
-    if (this.activeAnchorTokens.size === 0) return;
-
     let pending: Array<{ externalId: string; userAddress: string }> = [];
     try {
       pending = await this.prisma.anchorTransaction.findMany({
@@ -155,20 +155,62 @@ export class AnchorService implements OnModuleInit, OnModuleDestroy {
         select: { externalId: true, userAddress: true },
         take: 25,
       });
-    } catch {
+    } catch (err) {
+      this.logger.warn(`Failed querying pending anchor txs: ${String(err)}`);
       return;
     }
 
     for (const item of pending) {
-      const token = this.activeAnchorTokens.get(item.userAddress);
+      const token = await this.getAnchorSessionToken(item.userAddress);
       if (!token) continue;
       try {
         const live = await this.anchor.getTransaction(token, item.externalId);
         await this.upsertLiveTransaction(item.userAddress, live);
-      } catch {
-        // Ignore transient anchor polling errors
+      } catch (err) {
+        this.logger.warn(
+          `Transient anchor polling error for ${item.externalId}: ${String(err)}`,
+        );
       }
     }
+  }
+
+  private async saveAnchorSession(
+    userAddress: string,
+    anchorJwt: string,
+  ): Promise<void> {
+    this.activeAnchorTokens.set(userAddress, anchorJwt);
+    try {
+      await this.prisma.anchorSession.upsert({
+        where: { userAddress },
+        update: { anchorDomain: this.anchor.domain, anchorJwt },
+        create: {
+          userAddress,
+          anchorDomain: this.anchor.domain,
+          anchorJwt,
+        },
+      });
+    } catch (err) {
+      this.logger.warn(`Failed persisting anchor session: ${String(err)}`);
+    }
+  }
+
+  private async getAnchorSessionToken(
+    userAddress: string,
+  ): Promise<string | undefined> {
+    const cached = this.activeAnchorTokens.get(userAddress);
+    if (cached) return cached;
+    try {
+      const session = await this.prisma.anchorSession.findUnique({
+        where: { userAddress },
+      });
+      if (session?.anchorJwt) {
+        this.activeAnchorTokens.set(userAddress, session.anchorJwt);
+        return session.anchorJwt;
+      }
+    } catch (err) {
+      this.logger.warn(`Failed reading anchor session: ${String(err)}`);
+    }
+    return undefined;
   }
 
   private async persistInteractiveStart(

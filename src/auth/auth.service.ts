@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -23,13 +24,20 @@ export interface AuthJwtPayload {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
   private readonly serverKeypair: Keypair;
+  private readonly usedChallengeHashes = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
   ) {
     const secret = process.env.AUTH_SERVER_SECRET;
+    if (!secret && process.env.NODE_ENV !== 'test') {
+      this.logger.warn(
+        'AUTH_SERVER_SECRET is not set; using ephemeral server keypair (challenges will fail across restarts)',
+      );
+    }
     this.serverKeypair = secret
       ? Keypair.fromSecret(secret)
       : Keypair.random();
@@ -118,6 +126,12 @@ export class AuthService {
 
     // Verify server signature and client signature against transaction hash
     const txHash = tx.hash();
+    const txHashHex = Buffer.from(txHash).toString('hex');
+
+    if (this.usedChallengeHashes.has(txHashHex)) {
+      throw new UnauthorizedException('Challenge transaction already used');
+    }
+
     const serverKp = Keypair.fromPublicKey(this.serverKeypair.publicKey());
     const clientKp = Keypair.fromPublicKey(stellarAddress);
 
@@ -130,6 +144,44 @@ export class AuthService {
 
     if (!hasServerSig || !hasClientSig) {
       throw new UnauthorizedException('Invalid challenge signatures');
+    }
+
+    // Check DB for replay across restarts and mark matching challenge as used
+    try {
+      const recentChallenges = await this.prisma.authChallenge.findMany({
+        where: { stellarAddress },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      });
+      for (const ch of recentChallenges) {
+        try {
+          const chTx = new Transaction(ch.challengeXdr, passphrase);
+          if (Buffer.from(chTx.hash()).toString('hex') === txHashHex) {
+            if (ch.usedAt) {
+              throw new UnauthorizedException('Challenge transaction already used');
+            }
+            await this.prisma.authChallenge.update({
+              where: { id: ch.id },
+              data: { usedAt: new Date() },
+            });
+            break;
+          }
+        } catch (innerErr) {
+          if (innerErr instanceof UnauthorizedException) {
+            throw innerErr;
+          }
+        }
+      }
+    } catch (err) {
+      if (err instanceof UnauthorizedException) {
+        throw err;
+      }
+    }
+
+    this.usedChallengeHashes.add(txHashHex);
+    if (this.usedChallengeHashes.size > 10_000) {
+      const oldest = this.usedChallengeHashes.values().next().value;
+      if (oldest) this.usedChallengeHashes.delete(oldest);
     }
 
     try {

@@ -15,10 +15,28 @@ export class NotificationsService {
     title: string;
     body: string;
   }) {
-    // Log structured email/SMS notification in development
     this.logger.log(
-      `[DEV NOTIFICATION] to=${params.recipientAddress} type=${params.eventType} title="${params.title}" body="${params.body}"`,
+      `[NOTIFICATION] to=${params.recipientAddress} type=${params.eventType} title="${params.title}" body="${params.body}"`,
     );
+
+    const webhookUrl = process.env.NOTIFICATION_WEBHOOK_URL;
+    if (webhookUrl) {
+      try {
+        await fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipientAddress: params.recipientAddress,
+            eventType: params.eventType,
+            title: params.title,
+            body: params.body,
+            timestamp: new Date().toISOString(),
+          }),
+        });
+      } catch (err) {
+        this.logger.warn(`Notification webhook delivery failed: ${String(err)}`);
+      }
+    }
 
     try {
       return await this.prisma.notification.create({
@@ -30,7 +48,8 @@ export class NotificationsService {
           body: params.body,
         },
       });
-    } catch {
+    } catch (err) {
+      this.logger.warn(`Failed to persist notification: ${String(err)}`);
       return {
         id: `dev-${Date.now()}`,
         ...params,
@@ -48,18 +67,29 @@ export class NotificationsService {
         orderBy: { createdAt: 'desc' },
         take: 50,
       });
-    } catch {
+    } catch (err) {
+      this.logger.warn(`Failed to list notifications: ${String(err)}`);
       return [];
     }
   }
 
-  async markAsRead(id: string) {
+  async markAsRead(id: string, recipientAddress?: string) {
     try {
+      const existing = await this.prisma.notification.findFirst({
+        where: {
+          id,
+          ...(recipientAddress ? { recipientAddress } : {}),
+        },
+      });
+      if (!existing) {
+        throw new NotFoundException(`Notification ${id} not found`);
+      }
       return await this.prisma.notification.update({
         where: { id },
         data: { readAt: new Date() },
       });
-    } catch {
+    } catch (err) {
+      if (err instanceof NotFoundException) throw err;
       throw new NotFoundException(`Notification ${id} not found`);
     }
   }
