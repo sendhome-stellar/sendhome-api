@@ -1,4 +1,11 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Optional,
+} from '@nestjs/common';
+import type { AnchorClient } from '../anchor/anchor-client.interface';
+import { ANCHOR_CLIENT } from '../anchor/anchor.service';
 
 export interface CorridorBenchmark {
   corridor: string;
@@ -108,6 +115,12 @@ const CORRIDOR_BENCHMARKS: Record<string, CorridorBenchmark> = {
 
 @Injectable()
 export class FeesService {
+  constructor(
+    @Optional()
+    @Inject(ANCHOR_CLIENT)
+    private readonly anchor?: AnchorClient,
+  ) {}
+
   listCorridors() {
     return Object.values(CORRIDOR_BENCHMARKS).map((c) => ({
       corridor: c.corridor,
@@ -117,7 +130,7 @@ export class FeesService {
     }));
   }
 
-  compare(corridor: string, amount: number) {
+  async compare(corridor: string, amount: number) {
     if (!Number.isFinite(amount) || amount <= 0) {
       throw new BadRequestException('Amount must be a positive number');
     }
@@ -127,6 +140,19 @@ export class FeesService {
       throw new BadRequestException(
         `Unsupported corridor '${corridor}'. Supported: ${Object.keys(CORRIDOR_BENCHMARKS).join(', ')}`,
       );
+    }
+
+    let fxRate = b.fxRate;
+    let sendHomeAnchorFee = Number((amount * b.anchorFeePercent).toFixed(4));
+    let quoteSource: 'sep38' | 'benchmark' = 'benchmark';
+
+    if (this.anchor) {
+      const live = await this.tryFetchSep38Quote(b, amount);
+      if (live) {
+        fxRate = live.fxRate;
+        sendHomeAnchorFee = live.anchorFee;
+        quoteSource = 'sep38';
+      }
     }
 
     const bankFeeTotal = Number(
@@ -141,19 +167,18 @@ export class FeesService {
         amount * (b.mtoFeePercent + b.mtoFxSpreadPercent)
       ).toFixed(2),
     );
-    const sendHomeAnchorFee = Number((amount * b.anchorFeePercent).toFixed(4));
     const sendHomeTotalFee = Number(
       (sendHomeAnchorFee + b.stellarNetworkFeeUsd).toFixed(4),
     );
 
     const recipientReceivesSendHome = Number(
-      ((amount - sendHomeTotalFee) * b.fxRate).toFixed(2),
+      ((amount - sendHomeTotalFee) * fxRate).toFixed(2),
     );
     const recipientReceivesBank = Number(
-      (Math.max(0, amount - bankFeeTotal) * b.fxRate).toFixed(2),
+      (Math.max(0, amount - bankFeeTotal) * fxRate).toFixed(2),
     );
     const recipientReceivesMto = Number(
-      (Math.max(0, amount - mtoFeeTotal) * b.fxRate).toFixed(2),
+      (Math.max(0, amount - mtoFeeTotal) * fxRate).toFixed(2),
     );
 
     return {
@@ -162,7 +187,8 @@ export class FeesService {
       sendAmount: amount,
       sourceCurrency: b.sourceCurrency,
       targetCurrency: b.targetCurrency,
-      fxRate: b.fxRate,
+      fxRate,
+      quoteSource,
       providers: {
         sendHome: {
           name: 'SendHome (Stellar + Anchor)',
@@ -197,5 +223,38 @@ export class FeesService {
       savingsVsBank: Number((bankFeeTotal - sendHomeTotalFee).toFixed(2)),
       savingsVsMto: Number((mtoFeeTotal - sendHomeTotalFee).toFixed(2)),
     };
+  }
+
+  private async tryFetchSep38Quote(
+    b: CorridorBenchmark,
+    amount: number,
+  ): Promise<{ fxRate: number; anchorFee: number } | null> {
+    if (!this.anchor) return null;
+    try {
+      const quote = await Promise.race([
+        this.anchor.getSep38Price({
+          sellAsset: `iso4217:${b.sourceCurrency}`,
+          buyAsset: `iso4217:${b.targetCurrency}`,
+          sellAmount: String(amount),
+          context: 'sep24',
+        }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+      ]);
+      if (!quote) return null;
+
+      const price = Number(quote.total_price ?? quote.price);
+      const feeTotal = Number(quote.fee?.total ?? 0);
+      if (!Number.isFinite(price) || price <= 0) return null;
+
+      return {
+        fxRate: price,
+        anchorFee:
+          Number.isFinite(feeTotal) && feeTotal >= 0
+            ? Number(feeTotal.toFixed(4))
+            : Number((amount * b.anchorFeePercent).toFixed(4)),
+      };
+    } catch {
+      return null;
+    }
   }
 }
